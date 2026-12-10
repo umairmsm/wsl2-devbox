@@ -1,0 +1,145 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shell:
+    name: shell lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install shellcheck
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends shellcheck
+
+      - name: bash -n
+        run: |
+          set -euo pipefail
+          for f in bootstrap.sh verify.sh destroy.sh bin/*.sh lib/*.sh; do
+            bash -n "$f" && echo "ok $f"
+          done
+
+      - name: shellcheck
+        run: |
+          shellcheck --version
+          shellcheck -S warning -x bootstrap.sh verify.sh destroy.sh bin/*.sh lib/*.sh
+
+      - name: scripts are executable
+        run: |
+          set -euo pipefail
+          for f in bootstrap.sh verify.sh destroy.sh bin/github-mcp.sh; do
+            test -x "$f" || { echo "::error file=$f::not executable (git update-index --chmod=+x $f)"; exit 1; }
+          done
+
+      - name: no hardcoded drive letter in scripts
+        run: |
+          set -euo pipefail
+          # Paths must derive from TARGET_DRIVE. Comments, help text and
+          # examples (lines starting with #, or .EXAMPLE blocks) may show D:.
+          if grep -nE '^[^#]*\b[C-Zc-z]:\\' bootstrap.sh verify.sh destroy.sh bin/*.sh lib/*.sh windows/*.ps1 \
+               | grep -vE '^\S+:[0-9]+:\s*\.\\windows\\' ; then
+            echo "::error::hardcoded drive letter found; derive the path from TARGET_DRIVE"
+            exit 1
+          fi
+          echo "no hardcoded drive letters"
+
+  compose:
+    name: compose validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: docker compose config
+        run: |
+          set -euo pipefail
+          docker compose version
+          cp .env.example .env
+          # Placeholder secrets are fine here: this only resolves and type-checks
+          # the compose files. CHANGEME never reaches a real container.
+          set -a; . ./versions.env; . ./.env; set +a
+          for dir in docker/*/; do
+            echo "--- $dir"
+            docker compose --project-directory "$dir" -f "${dir}compose.yaml" config -q
+          done
+
+      - name: every published port is bound to 127.0.0.1
+        run: |
+          set -euo pipefail
+          set -a; . ./versions.env; . ./.env; set +a
+          fail=0
+          for dir in docker/*/; do
+            bad="$(docker compose --project-directory "$dir" -f "${dir}compose.yaml" config --format json \
+              | jq -r '[.services | to_entries[] | .key as $s | (.value.ports // [])[]
+                        | select(.host_ip != "127.0.0.1") | "\($s):\(.published)"] | join(" ")')"
+            if [[ -n "$bad" ]]; then
+              echo "::error file=${dir}compose.yaml::published on a non-loopback address: $bad"
+              fail=1
+            else
+              echo "ok $dir (all published ports on 127.0.0.1)"
+            fi
+          done
+          rm -f .env
+          exit "$fail"
+
+      - name: MySQL 8 only
+        run: |
+          set -euo pipefail
+          if grep -rnE '(mysql:5\.|mariadb)' . --include='*.yaml' --include='*.yml' --include='*.env' --exclude-dir=.github; then
+            echo "::error::the stack uses MySQL 8 (not MariaDB, not EOL 5.x)"
+            exit 1
+          fi
+          grep -qE '^MYSQL_IMAGE=mysql:8\.' versions.env || { echo "::error::MYSQL_IMAGE must be mysql:8.x"; exit 1; }
+          echo "MySQL 8 only"
+
+  powershell:
+    name: powershell lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+          $results = Invoke-ScriptAnalyzer -Path ./windows -Recurse -Settings ./windows/PSScriptAnalyzerSettings.psd1
+          if ($results) {
+            $results | Format-Table -AutoSize | Out-String | Write-Host
+            throw "PSScriptAnalyzer reported $($results.Count) issue(s)"
+          }
+          Write-Host 'PSScriptAnalyzer clean'
+
+  secrets:
+    name: secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # full history: the point is to prove the history is clean
+
+      - name: gitleaks
+        uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # No licence needed for a repository owned by a personal account.
+          # An organisation-owned repo needs GITLEAKS_LICENSE; see
+          # https://github.com/gitleaks/gitleaks-action
+
+      - name: belt-and-braces grep
+        if: always()
+        run: |
+          set -euo pipefail
+          if git grep -nIE '(ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|sk-[A-Za-z0-9]{32,}|AIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY-----)' $(git rev-list --all) -- . ; then
+            echo "::error::token-shaped string found somewhere in history"
+            exit 1
+          fi
+          echo "no token-shaped strings in any commit"

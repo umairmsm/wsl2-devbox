@@ -1,0 +1,31 @@
+# Secrets — never commit
+.env
+*.env
+!.env.example
+!versions.env
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+caroot/
+rootfs.CAROOT
+
+# Downloads / build artefacts
+*.tar.gz
+*.tar.zst
+*.wsl
+downloads/
+tmp/
+
+# Local state
+.devbox/
+docker/*/.env
+docker/*/wp-content/
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db

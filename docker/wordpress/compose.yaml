@@ -1,0 +1,60 @@
+# WordPress + MySQL 8 for local development only.
+#
+# Security posture (see ../../SECURITY.md):
+#   * every published port is bound to 127.0.0.1 — nothing is reachable from
+#     the LAN, a café network or another machine on a hotel Wi-Fi
+#   * the database publishes NO port at all; reach it through `docker compose exec`
+#   * every credential comes from ../../.env; none has a default
+#   * MySQL 8 (8.4 LTS line via MYSQL_IMAGE), not the EOL 5.7
+#
+# Run from this directory:
+#   docker compose --env-file ../../.env up -d
+name: devbox-wordpress
+
+services:
+  db:
+    image: ${MYSQL_IMAGE:?set MYSQL_IMAGE in versions.env}
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_DATABASE: ${WP_DB_NAME:?set WP_DB_NAME in .env}
+      MYSQL_USER: ${WP_DB_USER:?set WP_DB_USER in .env}
+      MYSQL_PASSWORD: ${WP_DB_PASSWORD:?set WP_DB_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${WP_DB_ROOT_PASSWORD:?set WP_DB_ROOT_PASSWORD in .env}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+
+  wordpress:
+    image: ${WORDPRESS_IMAGE:?set WORDPRESS_IMAGE in versions.env}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_NAME: ${WP_DB_NAME:?}
+      WORDPRESS_DB_USER: ${WP_DB_USER:?}
+      WORDPRESS_DB_PASSWORD: ${WP_DB_PASSWORD:?}
+      WORDPRESS_DEBUG: ${WORDPRESS_DEBUG:-1}
+      TZ: ${TZ:-UTC}
+    ports:
+      # host-bound on purpose: 127.0.0.1 only
+      - "127.0.0.1:${WP_HTTP_PORT:-8080}:80"
+    volumes:
+      - wp_data:/var/www/html
+      # Optional: bind-mount a theme or plugin you are working on. Keep the
+      # path generic; do not commit a client or project name here.
+      # - ./wp-content/themes/my-theme:/var/www/html/wp-content/themes/my-theme
+
+volumes:
+  db_data:
+  wp_data:
