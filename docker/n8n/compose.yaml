@@ -1,0 +1,46 @@
+# n8n for local development only.
+#
+# Security posture (see ../../SECURITY.md):
+#   * bound to 127.0.0.1 — n8n holds third-party credentials, so it must never
+#     listen on a routable address on a laptop
+#   * N8N_ENCRYPTION_KEY comes from ../../.env and has no default; lose it and
+#     every stored credential becomes unreadable
+#   * telemetry off
+#   * task runners are on by default since n8n 2.0, so no flag is set here
+#   * the healthcheck uses wget, which the 3.5.6 image ships (checked:
+#     `docker run --rm --entrypoint sh n8nio/n8n:3.5.6 -c "command -v wget"`)
+#
+# Run from this directory:
+#   docker compose --env-file ../../.env up -d
+name: devbox-n8n
+
+services:
+  n8n:
+    image: ${N8N_IMAGE:?set N8N_IMAGE in versions.env}
+    restart: unless-stopped
+    environment:
+      N8N_HOST: 127.0.0.1
+      N8N_PORT: 5678
+      N8N_PROTOCOL: http
+      N8N_LISTEN_ADDRESS: 0.0.0.0        # inside the container only
+      WEBHOOK_URL: http://127.0.0.1:${N8N_PORT:-5678}/
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?set N8N_ENCRYPTION_KEY in .env}
+      # http on loopback means the secure-cookie flag has to be off, or login fails
+      N8N_SECURE_COOKIE: "false"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      GENERIC_TIMEZONE: ${TZ:-UTC}
+      TZ: ${TZ:-UTC}
+    ports:
+      - "127.0.0.1:${N8N_PORT:-5678}:5678"
+    volumes:
+      - n8n_data:/home/node/.n8n
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:5678/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+volumes:
+  n8n_data:
